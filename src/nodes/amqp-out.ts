@@ -12,6 +12,7 @@ module.exports = function (RED: NodeRedApp): void {
       amqpProperties: string
     },
   ): void {
+    let handlersRegistered = false
     let reconnectTimeout: NodeJS.Timeout
     RED.events.once('flows:stopped', () => {
       clearTimeout(reconnectTimeout)
@@ -42,6 +43,17 @@ module.exports = function (RED: NodeRedApp): void {
         // istanbul ignore else
         if (connection) {
           await amqp.initialize()
+
+          // When the server goes down
+          connection.once('close', async e => {
+            e && (await reconnect())
+          })
+
+          self.status(NODE_STATUS.Connected)
+
+          // The node and its Amqp instance survive connection replacement.
+          if (handlersRegistered) return
+          handlersRegistered = true
 
           self.on('input', async (msg, _, done) => {
             const { payload, routingKey, properties: msgProperties } = msg
@@ -107,16 +119,10 @@ module.exports = function (RED: NodeRedApp): void {
 
           // When the node is re-deployed
           self.once('close', async (done: () => void): Promise<void> => {
+            clearTimeout(reconnectTimeout)
             await amqp.close()
             done && done()
           })
-
-          // When the server goes down
-          connection.once('close', async e => {
-            e && (await reconnect())
-          })
-
-          self.status(NODE_STATUS.Connected)
         }
       } catch (e) {
         if (e.code === ErrorType.ConnectionRefused || e.isOperational) {

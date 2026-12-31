@@ -1,5 +1,7 @@
 /* eslint-disable @typescript-eslint/no-var-requires */
 /* eslint-disable @typescript-eslint/ban-ts-comment */
+import { EventEmitter } from 'events'
+import { Connection } from 'amqplib'
 import { expect } from 'chai'
 import * as sinon from 'sinon'
 import Amqp from '../../src/Amqp'
@@ -31,6 +33,48 @@ describe('amqp-out Node', () => {
       n1.should.have.property('name', 'test name')
       done()
     })
+  })
+
+  it('publishes once per input across repeated reconnects', async () => {
+    let connection: EventEmitter
+    const connect = sinon
+      .stub(Amqp.prototype, 'connect')
+      .callsFake(async () => {
+        connection = new EventEmitter()
+        return connection as Connection
+      })
+    sinon.stub(Amqp.prototype, 'initialize').resolves()
+    const publish = sinon.stub(Amqp.prototype, 'publish').resolves()
+    const close = sinon.stub(Amqp.prototype, 'close').resolves()
+
+    await new Promise<void>(resolve => {
+      helper.load(
+        [amqpOut, amqpBroker],
+        amqpOutFlowFixture,
+        credentialsFixture,
+        resolve,
+      )
+    })
+    const node = helper.getNode('n1')
+    const clock = sinon.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout'],
+    })
+    await clock.tickAsync(0)
+    node.receive({ payload: 'initial' })
+    expect(publish.callCount).to.equal(1)
+
+    for (let i = 1; i <= 3; i++) {
+      connection.emit('close', new Error('connection lost'))
+      await clock.tickAsync(2000)
+      expect(connect.callCount).to.equal(i + 1)
+      node.receive({ payload: i })
+      expect(publish.callCount).to.equal(i + 1)
+    }
+    connection.emit('close', new Error('connection lost'))
+    await node.close()
+    await clock.tickAsync(2000)
+    expect(connect.callCount).to.equal(4)
+    expect(close.callCount).to.equal(1)
   })
 
   it('should connect to the server and send some messages', function (done) {
